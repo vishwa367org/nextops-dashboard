@@ -256,7 +256,9 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
       try {
         const parsed = JSON.parse(saved);
         if (parsed.width && parsed.height) return parsed;
-      } catch {}
+      } catch {
+  // Expected exception intentionally ignored.
+      }
     }
     return { width: 440, height: 640 };
   });
@@ -506,6 +508,8 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
           } else if (trimmed.startsWith('data:')) {
             const dataStr = trimmed.replace('data:', '').trim();
             try {
+              const toolsSnapshot = [...executedTools];
+              const contentSnapshot = accumulatedText;
               const data = JSON.parse(dataStr);
               if (currentEvent === 'tool_start') {
                 const toolName = data.name || 'tool';
@@ -514,16 +518,16 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
                 setActiveTool(`Running ${fullToolName}...`);
                 if (!executedTools.some(t => t.name === fullToolName)) {
                   executedTools = [...executedTools, { name: fullToolName, status: 'running' }];
-                  setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: executedTools } : m));
+                  setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: toolsSnapshot } : m));
                 }
               } else if (currentEvent === 'tool_end') {
                 executedTools = executedTools.map(t => ({ ...t, status: 'completed' }));
-                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: executedTools } : m));
+                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: toolsSnapshot } : m));
               } else if (currentEvent === 'token') {
                 setIsThinking(false);
                 setActiveTool(null);
                 accumulatedText += data.delta || '';
-                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, content: accumulatedText } : m));
+                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, content: contentSnapshot } : m));
               } else if (currentEvent === 'done') {
                 focusComponentId = data.focus_component_id;
                 suggestedActionsList = data.suggested_actions || [];

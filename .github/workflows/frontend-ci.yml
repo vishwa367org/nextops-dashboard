@@ -1,0 +1,100 @@
+
+name: Frontend CI
+
+on:
+  push:
+    branches:
+      - 'feature/**'
+      - develop
+      - 'release/*'
+      - main
+
+  pull_request:
+    branches:
+      - develop
+      - 'release/*'
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Lint, Build and Docker Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --include=dev
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Check dependency vulnerabilities
+        run: npm audit --audit-level=high
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Verify build output
+        run: test -s dist/index.html
+
+      - name: Build Docker image
+        run: |
+          docker build --pull \
+            -t nextops-dashboard:ci .
+
+      - name: Start test container
+        run: |
+          docker run -d \
+            --name nextops-ci \
+            --security-opt=no-new-privileges:true \
+            --cap-drop=ALL \
+            --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            -p 127.0.0.1:8080:8080 \
+            nextops-dashboard:ci
+
+      - name: Validate container health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs nextops-ci
+          exit 1
+
+      - name: Validate frontend response
+        run: |
+          curl -fsS http://127.0.0.1:8080/ > /dev/null
+          curl -fsS http://127.0.0.1:8080/dashboard > /dev/null
+          test "$(docker exec nextops-ci id -u)" = "101"
+
+      - name: Display container logs on failure
+        if: failure()
+        run: docker logs nextops-ci || true
+
+      - name: Cleanup test container
+        if: always()
+        run: docker rm -f nextops-ci || true

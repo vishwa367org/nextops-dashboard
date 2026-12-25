@@ -98,3 +98,87 @@ jobs:
       - name: Cleanup test container
         if: always()
         run: docker rm -f nextops-ci || true
+
+
+  publish:
+    name: Publish Frontend Image
+    needs: validate
+
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/develop' ||
+       startsWith(github.ref, 'refs/heads/release/'))
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    environment:
+      name: ${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      IMAGE_NAME: nextops-dashboard
+      AZURE_CORE_OUTPUT: none
+      TARGET_ENV: ${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Generate image tag
+        id: metadata
+        run: |
+          [[ "$ACR_LOGIN_SERVER" =~ ^[a-z0-9-]+\.azurecr\.io$ ]]
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          TAG="${TARGET_ENV}-${SHORT_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          IMAGE="${ACR_LOGIN_SERVER}/${IMAGE_NAME}:${TAG}"
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+        run: docker build --pull -t "$IMAGE" .
+
+      - name: Azure Login using OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR
+        run: az acr login --name "$ACR_NAME"
+
+      - name: Push Docker image
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+        run: docker push "$IMAGE"
+
+      - name: Publish image summary
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+        run: |
+          DIGEST_REF=$(docker image inspect \
+            --format='{{index .RepoDigests 0}}' "$IMAGE")
+
+          {
+            echo "## NextOps Frontend Image Published"
+            echo ""
+            echo "- Environment: $TARGET_ENV"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Image: $IMAGE"
+            echo "- Digest reference: $DIGEST_REF"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Logout from ACR
+        if: always()
+        run: docker logout "$ACR_LOGIN_SERVER"

@@ -104,6 +104,9 @@ jobs:
     name: Publish Frontend Image
     needs: validate
 
+    outputs:
+      image_ref: ${{ steps.image-digest.outputs.image_ref }}
+
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/develop' ||
@@ -164,21 +167,133 @@ jobs:
         run: docker push "$IMAGE"
 
       - name: Publish image summary
+        id: image-digest
         env:
           IMAGE: ${{ steps.metadata.outputs.image }}
+        shell: bash
         run: |
+          set -eu
+
           DIGEST_REF=$(docker image inspect \
             --format='{{index .RepoDigests 0}}' "$IMAGE")
 
+          [[ "$DIGEST_REF" =~ ^acrnextopsgitflow\.azurecr\.io/nextops-dashboard@sha256:[a-f0-9]{64}$ ]]
+
+          echo "image_ref=$DIGEST_REF" >> "$GITHUB_OUTPUT"
+
           {
             echo "## NextOps Frontend Image Published"
-            echo ""
             echo "- Environment: $TARGET_ENV"
             echo "- Commit: $GITHUB_SHA"
             echo "- Image: $IMAGE"
-            echo "- Digest reference: $DIGEST_REF"
+            echo "- Digest: $DIGEST_REF"
           } >> "$GITHUB_STEP_SUMMARY"
+  
+  deploy:
+    name: Deploy NextOps Frontend
 
-      - name: Logout from ACR
-        if: always()
-        run: docker logout "$ACR_LOGIN_SERVER"
+    needs: publish
+
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/develop' ||
+       startsWith(github.ref, 'refs/heads/release/'))
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    environment:
+      name: ${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
+
+    concurrency:
+      group: nextops-deploy-${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      IMAGE_REF: ${{ needs.publish.outputs.image_ref }}
+      TARGET_ENV: ${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
+      VM_NAME: ${{ vars.AZURE_VM_NAME }}
+      VM_RESOURCE_ID: ${{ vars.AZURE_VM_RESOURCE_ID }}
+      RESOURCE_GROUP: ${{ vars.AZURE_VM_RESOURCE_GROUP }}
+      SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_CORE_OUTPUT: none
+
+    steps:
+      - name: Checkout deployment script
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Validate deployment target
+        shell: bash
+        run: |
+          set -eu
+
+          case "$TARGET_ENV" in
+            dev) EXPECTED_VM="vm-nextops-dev" ;;
+            qa) EXPECTED_VM="vm-nextops-qa" ;;
+            *) exit 1 ;;
+          esac
+
+          test "$VM_NAME" = "$EXPECTED_VM"
+          test "$RESOURCE_GROUP" = "rg-nextops-gitflow"
+
+          EXPECTED_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Compute/virtualMachines/$EXPECTED_VM"
+
+          test "${VM_RESOURCE_ID,,}" = "${EXPECTED_ID,,}"
+
+          [[ "$IMAGE_REF" =~ ^acrnextopsgitflow\.azurecr\.io/nextops-dashboard@sha256:[a-f0-9]{64}$ ]]
+
+          bash -n scripts/deploy-frontend.sh
+
+          echo "DEPLOYMENT_CONFIGURATION_VALID"
+
+      - name: Azure Login using Deployment Identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy frontend using Azure Run Command
+        shell: bash
+        run: |
+          set -eu
+
+          DEPLOY_SCRIPT="$(mktemp)"
+          trap 'rm -f "$DEPLOY_SCRIPT"' EXIT
+
+          {
+            printf '#!/usr/bin/env bash\n'
+            printf 'set -- %q\n' "$IMAGE_REF"
+            cat scripts/deploy-frontend.sh
+          } > "$DEPLOY_SCRIPT"
+
+          RESULT=$(az vm run-command invoke \
+            --ids "$VM_RESOURCE_ID" \
+            --command-id RunShellScript \
+            --scripts @"$DEPLOY_SCRIPT" \
+            --query 'value[].message' \
+            --output tsv)
+
+          printf '%s\n' "$RESULT"
+
+          if ! grep -Fxq 'NEXTOPS_DEPLOYMENT_SUCCESS' <<< "$RESULT"; then
+            echo "::error::Frontend deployment failed"
+            exit 1
+          fi
+
+      - name: Deployment summary
+        run: |
+          {
+            echo "## NextOps Frontend Deployment"
+            echo "- Environment: $TARGET_ENV"
+            echo "- VM: $VM_NAME"
+            echo "- Image: $IMAGE_REF"
+            echo "- Health check: Passed"
+            echo "- Deployment: Successful"
+          } >> "$GITHUB_STEP_SUMMARY"

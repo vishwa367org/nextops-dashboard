@@ -459,7 +459,8 @@ export const InteractivePlantSchematic: React.FC<InteractivePlantSchematicProps>
 
   // Client-side SCADA Shift Log CSV Export
   const handleExportShiftLog = () => {
-    const timestamp = new Date().toISOString();
+    const now = new Date();
+    const timestamp = now.toISOString();
     const headers = ['Timestamp', 'Tag_ID', 'Equipment_Name', 'Subsystem', 'Primary_Telemetry', 'Operational_Status', 'Safe_Operating_Envelope'];
     const rows = Object.values(COMPONENTS_MAP).map(comp => {
       const match = liveDevices.find(d => d.device_id === comp.id);
@@ -478,7 +479,7 @@ export const InteractivePlantSchematic: React.FC<InteractivePlantSchematicProps>
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `NextOps_SCADA_Shift_Log_${Date.now()}.csv`);
+    link.setAttribute('download', `NextOps_SCADA_Shift_Log_${now.getTime()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

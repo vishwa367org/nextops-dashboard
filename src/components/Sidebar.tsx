@@ -302,13 +302,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return (
                       <button
                         key={item.id}
-                        onClick={() => {
-                          if (selectedComponentId === item.id) {
-                            onSelectComponent && onSelectComponent('');
-                          } else {
-                            onSelectComponent && onSelectComponent(item.id);
-                          }
-                        }}
+                        onClick={() => onSelectComponent?.(isSelected ? '' : item.id)}
                         className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-left transition-all cursor-pointer group ${
                           isSelected
                             ? 'bg-sky-500 text-white shadow-2xs font-semibold'

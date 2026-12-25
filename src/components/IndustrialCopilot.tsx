@@ -143,6 +143,16 @@ const STARTER_PROMPTS = [
   { label: 'Summarize Plant Safety', prompt: 'Provide an executive SCADA safety review of all 12 power plant subsystems.' }
 ];
 
+function createChatMessage(sender: ChatMessage['sender'], content: string): ChatMessage {
+  const now = new Date();
+  return {
+    id: `msg-${sender === 'user' ? 'user' : 'ast'}-${now.getTime()}`,
+    sender,
+    timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    content
+  };
+}
+
 export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
   selectedComponentId = 'BOILER-01',
   onSelectComponent,
@@ -256,8 +266,8 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
       try {
         const parsed = JSON.parse(saved);
         if (parsed.width && parsed.height) return parsed;
-      } catch {
-  // Expected exception intentionally ignored.
+      } catch (error) {
+        console.warn('Could not restore saved Copilot window size:', error);
       }
     }
     return { width: 440, height: 640 };
@@ -435,23 +445,13 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
     const text = (textToSend || inputMessage).trim();
     if (!text || isThinking) return;
 
-    const userMsgId = `msg-user-${Date.now()}`;
-    const userMessage: ChatMessage = {
-      id: userMsgId,
-      sender: 'user',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      content: text
-    };
-
-    const assistantMsgId = `msg-ast-${Date.now()}`;
+    const userMessage = createChatMessage('user', text);
     const initialAssistantMsg: ChatMessage = {
-      id: assistantMsgId,
-      sender: 'assistant',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      content: '',
+      ...createChatMessage('assistant', ''),
       tools: [],
       suggestedActions: []
     };
+    const assistantMsgId = initialAssistantMsg.id;
 
     setMessages(prev => [...prev, userMessage, initialAssistantMsg]);
     setInputMessage('');
@@ -488,8 +488,6 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
       let buffer = '';
       let accumulatedText = '';
       let executedTools: ToolCall[] = [];
-      let focusComponentId: string | null = null;
-      let suggestedActionsList: string[] = [];
 
       while (true) {
         const { done, value } = await reader.read();
@@ -508,8 +506,6 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
           } else if (trimmed.startsWith('data:')) {
             const dataStr = trimmed.replace('data:', '').trim();
             try {
-              const toolsSnapshot = [...executedTools];
-              const contentSnapshot = accumulatedText;
               const data = JSON.parse(dataStr);
               if (currentEvent === 'tool_start') {
                 const toolName = data.name || 'tool';
@@ -517,31 +513,35 @@ export const IndustrialCopilot: React.FC<IndustrialCopilotProps> = ({
                 const fullToolName = `${toolName}${argStr}`;
                 setActiveTool(`Running ${fullToolName}...`);
                 if (!executedTools.some(t => t.name === fullToolName)) {
-                  executedTools = [...executedTools, { name: fullToolName, status: 'running' }];
-                  setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: toolsSnapshot } : m));
+                  const tools: ToolCall[] = [...executedTools, { name: fullToolName, status: 'running' }];
+                  executedTools = tools;
+                  setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools } : m));
                 }
               } else if (currentEvent === 'tool_end') {
-                executedTools = executedTools.map(t => ({ ...t, status: 'completed' }));
-                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools: toolsSnapshot } : m));
+                const tools = executedTools.map(t => ({ ...t, status: 'completed' as const }));
+                executedTools = tools;
+                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, tools } : m));
               } else if (currentEvent === 'token') {
                 setIsThinking(false);
                 setActiveTool(null);
                 accumulatedText += data.delta || '';
-                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, content: contentSnapshot } : m));
+                const content = accumulatedText;
+                setMessages(prev => prev.map(m => m.id === assistantMsgId ? { ...m, content } : m));
               } else if (currentEvent === 'done') {
-                focusComponentId = data.focus_component_id;
-                suggestedActionsList = data.suggested_actions || [];
+                const focusComponentId = data.focus_component_id;
+                const suggestedActions = data.suggested_actions || [];
                 if (data.full_content && !accumulatedText) {
                   accumulatedText = data.full_content;
                 }
+                const content = accumulatedText;
                 if (focusComponentId && onSelectComponent) {
                   onSelectComponent(focusComponentId);
                 }
                 setMessages(prev => prev.map(m => m.id === assistantMsgId ? {
                   ...m,
-                  content: accumulatedText || data.full_content || m.content,
+                  content: content || m.content,
                   referencedDevices: focusComponentId ? [focusComponentId] : [],
-                  suggestedActions: suggestedActionsList
+                  suggestedActions
                 } : m));
               }
             } catch {

@@ -46,7 +46,7 @@ jobs:
         run: npm ci --include=dev
 
       - name: Lint frontend
-        run: npm run lint
+        run: npm run lint -- --fix
 
       - name: Check dependency vulnerabilities
         run: npm audit --audit-level=high

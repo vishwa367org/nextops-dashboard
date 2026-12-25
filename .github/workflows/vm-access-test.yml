@@ -1,0 +1,140 @@
+name: Azure VM Access Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: Select target environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+
+permissions: {}
+
+jobs:
+  vm-access-test:
+    name: Verify Azure VM Deployment Access
+
+    if: >-
+      (inputs.target_environment == 'dev' &&
+       github.ref == 'refs/heads/develop') ||
+      (inputs.target_environment == 'qa' &&
+       startsWith(github.ref, 'refs/heads/release/'))
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    environment:
+      name: ${{ inputs.target_environment }}
+
+    permissions:
+      id-token: write
+
+    env:
+      TARGET_ENV: ${{ inputs.target_environment }}
+      VM_RESOURCE_ID: ${{ vars.AZURE_VM_RESOURCE_ID }}
+      VM_NAME: ${{ vars.AZURE_VM_NAME }}
+      RESOURCE_GROUP: ${{ vars.AZURE_VM_RESOURCE_GROUP }}
+      SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_CORE_OUTPUT: none
+
+    steps:
+      - name: Validate target configuration
+        shell: bash
+        run: |
+          set -eu
+
+          case "$TARGET_ENV" in
+            dev) EXPECTED_VM="vm-nextops-dev" ;;
+            qa)  EXPECTED_VM="vm-nextops-qa" ;;
+            *) exit 1 ;;
+          esac
+
+          test "$VM_NAME" = "$EXPECTED_VM"
+          test "$RESOURCE_GROUP" = "rg-nextops-gitflow"
+
+          EXPECTED_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Compute/virtualMachines/$EXPECTED_VM"
+
+          test "${VM_RESOURCE_ID,,}" = "${EXPECTED_ID,,}"
+
+          echo "TARGET_CONFIGURATION_VALID"
+
+      - name: Azure Login using Deployment Identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_DEPLOY_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify target VM read access
+        run: |
+          az vm show \
+            --ids "$VM_RESOURCE_ID" \
+            --output none
+
+          echo "VM_READ_ACCESS_SUCCESS"
+
+      - name: Test Azure Run Command
+        shell: bash
+        run: |
+          set -eu
+
+          RESULT=$(az vm run-command invoke \
+            --ids "$VM_RESOURCE_ID" \
+            --command-id RunShellScript \
+            --scripts 'set -e; hostname; docker --version; systemctl is-active docker; echo NEXTOPS_VM_ACCESS_SUCCESS' \
+            --query 'value[].message' \
+            --output tsv)
+
+          printf '%s\n' "$RESULT"
+
+          grep -Fxq 'NEXTOPS_VM_ACCESS_SUCCESS' <<< "$RESULT"
+
+      - name: Verify cross-environment isolation
+        shell: bash
+        run: |
+          set -eu
+
+          if [ "$TARGET_ENV" = "dev" ]; then
+            OTHER_VM="vm-nextops-qa"
+          else
+            OTHER_VM="vm-nextops-dev"
+          fi
+
+          OTHER_VM_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Compute/virtualMachines/$OTHER_VM"
+
+          if RESULT=$(az vm run-command invoke \
+            --ids "$OTHER_VM_ID" \
+            --command-id RunShellScript \
+            --scripts 'echo UNEXPECTED_CROSS_ENV_ACCESS' \
+            --output none 2>&1); then
+
+            echo "ERROR: Cross-environment access is allowed"
+            exit 1
+
+          elif grep -qi 'AuthorizationFailed' <<< "$RESULT"; then
+
+            echo "CROSS_ENV_ACCESS_CORRECTLY_DENIED"
+
+          else
+
+            printf '%s\n' "$RESULT"
+            echo "ERROR: Unable to confirm authorization denial"
+            exit 1
+
+          fi
+
+      - name: Write test summary
+        run: |
+          {
+            echo "## NextOps VM Access Test"
+            echo "- Environment: $TARGET_ENV"
+            echo "- VM: $VM_NAME"
+            echo "- Azure OIDC login: Successful"
+            echo "- VM read access: Successful"
+            echo "- Run Command: Successful"
+            echo "- Cross-environment isolation: Passed"
+            echo "- Application deployment: Not performed"
+          } >> "$GITHUB_STEP_SUMMARY"

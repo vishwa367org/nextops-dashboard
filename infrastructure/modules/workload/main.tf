@@ -207,5 +207,8 @@ resource "azapi_resource" "vm" {
 
   lifecycle {
     prevent_destroy = true
+
+    # Azure owns the embedded managed-disk reference and its returned shape.
+    ignore_changes = [body.properties.storageProfile.osDisk.managedDisk]
   }
 }

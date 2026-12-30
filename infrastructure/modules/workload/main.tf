@@ -183,11 +183,10 @@ resource "azapi_resource" "vm" {
           name       = var.vm.os_disk_name
           caching    = "ReadWrite"
           diskSizeGB = var.vm.os_disk_size_gb
-          # Manage the disk SKU on the disk itself, outside the VM body.
-          managedDisk = {
-            for key, value in local.os_disk.managedDisk : key => value
-            if key != "storageAccountType"
-          }
+          managedDisk = merge(local.os_disk.managedDisk, {
+            # Match the VM API's null SKU projection while preserving the disk reference.
+            storageAccountType = null
+          })
         })
       })
       securityProfile = {
@@ -207,8 +206,5 @@ resource "azapi_resource" "vm" {
 
   lifecycle {
     prevent_destroy = true
-
-    # Azure owns the embedded managed-disk reference and its returned shape.
-    ignore_changes = [body.properties.storageProfile.osDisk.managedDisk]
   }
 }

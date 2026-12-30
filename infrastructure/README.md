@@ -20,15 +20,12 @@ Azure showed both VMs deallocated at discovery. Each NSG is attached to its work
 
 ## State and first plan
 
-Provide an approved Azure Storage account and existing blob container before initializing the backend. Use Microsoft Entra authentication with blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. Configure a Terraform identity with access to the state container and Azure resources before enabling an authenticated workflow.
+The dedicated state account is `stnextopstf1f40f95c` in `rg-nextops-tfstate`, with a private `tfstate` container. The account uses Microsoft Entra authorization, blob versioning, and soft delete. Initialize each Terraform root with [`backend.hcl`](backend.hcl) and grant its planning identity blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. Configure a Terraform identity with access to the state container and Azure resources before enabling an authenticated workflow.
 
 Set the subscription ID for every root. For DEV and QA, provide an untracked `terraform.tfvars` with the existing SSH source restriction, VM admin username and SSH public key, OS disk name/type/size, VM zone and security settings, and public IP zones if configured. Use the values from the live Azure resources. Keep private SSH keys out of Terraform inputs.
 
 ```sh
-terraform -chdir=infrastructure/environment/shared init \
-  -backend-config="resource_group_name=<approved-state-resource-group>" \
-  -backend-config="storage_account_name=<approved-state-storage-account>" \
-  -backend-config="container_name=<approved-state-container>"
+terraform -chdir=infrastructure/environment/shared init -backend-config=../../backend.hcl
 terraform -chdir=infrastructure/environment/shared plan -out=adoption.tfplan
 ```
 

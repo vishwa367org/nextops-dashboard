@@ -152,7 +152,8 @@ resource "azapi_resource" "vm" {
   tags      = length(var.vm.tags) == 0 ? null : var.vm.tags
 
   identity {
-    type = "SystemAssigned"
+    type         = "SystemAssigned"
+    identity_ids = []
   }
 
   body = {

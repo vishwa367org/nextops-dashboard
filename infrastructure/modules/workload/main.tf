@@ -183,6 +183,11 @@ resource "azapi_resource" "vm" {
           name       = var.vm.os_disk_name
           caching    = "ReadWrite"
           diskSizeGB = var.vm.os_disk_size_gb
+          # Manage the disk SKU on the disk itself, outside the VM body.
+          managedDisk = {
+            for key, value in local.os_disk.managedDisk : key => value
+            if key != "storageAccountType"
+          }
         })
       })
       securityProfile = {
@@ -202,7 +207,5 @@ resource "azapi_resource" "vm" {
 
   lifecycle {
     prevent_destroy = true
-    # The managed disk SKU is reported by Azure. The VM resource does not manage it.
-    ignore_changes = [body.properties.storageProfile.osDisk.managedDisk.storageAccountType]
   }
 }

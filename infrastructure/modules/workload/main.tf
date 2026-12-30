@@ -202,5 +202,7 @@ resource "azapi_resource" "vm" {
 
   lifecycle {
     prevent_destroy = true
+    # The managed disk SKU is reported by Azure. The VM resource does not manage it.
+    ignore_changes = [body.properties.storageProfile.osDisk.managedDisk.storageAccountType]
   }
 }

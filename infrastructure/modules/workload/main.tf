@@ -59,7 +59,6 @@ variable "vm" {
     os_disk_name                     = string
     os_disk_size_gb                  = number
     os_disk_type                     = optional(string, "StandardSSD_LRS")
-    admin_ssh_public_key             = optional(string)
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
     tags                             = optional(map(string), {})
@@ -173,7 +172,7 @@ resource "azapi_resource" "vm" {
     identity_ids = []
   }
 
-  sensitive_body = var.recovery_mode && !var.vm.password_authentication_disabled ? {
+  sensitive_body = var.recovery_mode ? {
     properties = {
       osProfile = {
         adminPassword = var.vm_admin_password
@@ -181,7 +180,7 @@ resource "azapi_resource" "vm" {
     }
   } : null
 
-  sensitive_body_version = var.recovery_mode && !var.vm.password_authentication_disabled ? {
+  sensitive_body_version = var.recovery_mode ? {
     "properties.osProfile.adminPassword" = "1"
   } : null
 
@@ -201,17 +200,10 @@ resource "azapi_resource" "vm" {
         adminUsername = var.vm.admin_username
         computerName  = local.vm_name
         customData    = filebase64("${path.module}/cloud-init.yaml")
-        linuxConfiguration = merge({
-          disablePasswordAuthentication = var.vm.password_authentication_disabled
+        linuxConfiguration = {
+          disablePasswordAuthentication = false
           provisionVMAgent              = true
-        }, var.vm.password_authentication_disabled ? {
-          ssh = {
-            publicKeys = [{
-              path    = "/home/${var.vm.admin_username}/.ssh/authorized_keys"
-              keyData = var.vm.admin_ssh_public_key
-            }]
-          }
-        } : {})
+        }
       }
       storageProfile = {
         imageReference = {
@@ -239,7 +231,7 @@ resource "azapi_resource" "vm" {
       }
       diagnosticsProfile = { bootDiagnostics = { enabled = true } }
     }
-  }) : jsonencode({
+    }) : jsonencode({
     properties = {
       additionalCapabilities = local.existing.additionalCapabilities
       hardwareProfile = {

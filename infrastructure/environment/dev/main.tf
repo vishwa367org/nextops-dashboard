@@ -2,6 +2,10 @@ terraform {
   required_version = ">= 1.7.0, < 2.0.0"
 
   required_providers {
+    azapi = {
+      source  = "Azure/azapi"
+      version = "2.14.0"
+    }
     azurerm = {
       source  = "hashicorp/azurerm"
       version = "5.16.0"
@@ -18,11 +22,11 @@ provider "azurerm" {
   subscription_id                 = var.subscription_id
   resource_provider_registrations = "none"
 
-  features {
-    virtual_machine {
-      delete_os_disk_on_deletion = false
-    }
-  }
+  features {}
+}
+
+provider "azapi" {
+  subscription_id = var.subscription_id
 }
 
 variable "subscription_id" {
@@ -42,15 +46,14 @@ variable "public_ip_zones" {
 
 variable "vm" {
   type = object({
-    admin_username       = string
-    admin_ssh_public_key = string
-    os_disk_name         = string
-    os_disk_type         = string
-    os_disk_size_gb      = number
-    zone                 = optional(string)
-    secure_boot_enabled  = bool
-    vtpm_enabled         = bool
-    tags                 = optional(map(string), {})
+    admin_username                   = string
+    password_authentication_disabled = bool
+    os_disk_name                     = string
+    os_disk_type                     = string
+    os_disk_size_gb                  = number
+    secure_boot_enabled              = bool
+    vtpm_enabled                     = bool
+    tags                             = optional(map(string), {})
   })
   description = "Existing VM settings to preserve during import."
 }
@@ -66,6 +69,7 @@ module "workload" {
   source              = "../../modules/workload"
   environment         = "dev"
   resource_group_name = local.group_name
+  resource_group_id   = local.group_id
   location            = "eastus2"
   subnet_id           = local.subnet_id
   nic_name            = local.nic_name
@@ -95,6 +99,6 @@ import {
 }
 
 import {
-  to = module.workload.azurerm_linux_virtual_machine.this
-  id = "${local.group_id}/providers/Microsoft.Compute/virtualMachines/vm-nextops-dev"
+  to = module.workload.azapi_resource.vm
+  id = "${local.group_id}/providers/Microsoft.Compute/virtualMachines/vm-nextops-dev?api-version=2024-11-01"
 }

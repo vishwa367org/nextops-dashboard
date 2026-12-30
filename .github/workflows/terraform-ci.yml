@@ -1,0 +1,45 @@
+name: Terraform validation
+
+on:
+  pull_request:
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/terraform-ci.yml'
+  push:
+    branches:
+      - 'infra/nextops-terraform-adoption'
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/terraform-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [shared, dev, qa]
+    defaults:
+      run:
+        working-directory: infrastructure/environment/${{ matrix.root }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.16.6'
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive ../../
+      - name: Initialize providers and modules without an Azure backend
+        run: terraform init -backend=false -input=false
+      - name: Validate configuration
+        run: terraform validate -no-color

@@ -18,7 +18,7 @@ Azure showed both VMs deallocated at discovery. Each NSG is attached to its work
 | Secure Boot | Enabled | Enabled |
 | vTPM | Disabled | Enabled |
 
-## State and first plan
+## State and ongoing plans
 
 The dedicated state account is `stnextopstf1f40f95c` in `rg-nextops-tfstate`, with a private `tfstate` container. The account uses Microsoft Entra authorization, blob versioning, and soft delete. Initialize each Terraform root with [`backend.hcl`](backend.hcl) and grant its planning identity blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. The dedicated planning identity (`mi-nextops-terraform-plan`) holds Reader on the workload resource group and Storage Blob Data Contributor on the private state container. Its GitHub OIDC trust is bound to the immutable repository IDs and adoption branch.
 
@@ -29,7 +29,7 @@ terraform -chdir=infrastructure/environment/shared init -backend-config=../../ba
 terraform -chdir=infrastructure/environment/shared plan -out=adoption.tfplan
 ```
 
-Repeat initialization and planning with each workload root after importing shared. For the initial adoption, expect five imports per root, with zero adds, changes, or destroys. Reconcile any drift before applying the saved plan. Run a second plan after each import to verify that Terraform reports no changes. Store plan files and state in access-controlled locations.
+The [adoption run](https://github.com/vishwa367org/nextops-dashboard/actions/runs/52705815111) imported five Terraform objects into each state key (15 total). Every import completed with zero Azure resources added, changed, or destroyed, and the follow-up plans for shared, DEV, and QA reported no changes. The one-time import approval variable was removed after the run. Repeat initialization and planning for any root you are checking, and keep plan files and state in access-controlled locations.
 
 ## Existing access and CI
 

@@ -64,7 +64,6 @@ variable "vm" {
     os_disk_type                     = string
     os_disk_size_gb                  = number
     os_disk_type                     = optional(string, "StandardSSD_LRS")
-    admin_ssh_public_key             = optional(string)
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
     tags                             = optional(map(string), {})
@@ -90,8 +89,8 @@ module "workload" {
   ssh_source_prefix   = var.ssh_source_prefix
   vm                  = var.vm
   public_ip_zones     = var.public_ip_zones
-  recovery_mode      = var.recovery_mode
-  vm_admin_password  = var.vm_admin_password
+  recovery_mode       = var.recovery_mode
+  vm_admin_password   = var.vm_admin_password
 }
 
 import {

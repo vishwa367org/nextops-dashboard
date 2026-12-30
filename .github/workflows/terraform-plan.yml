@@ -1,0 +1,137 @@
+name: NextOps Terraform import plan
+
+on:
+  push:
+    branches: ['infra/nextops-terraform-adoption']
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/terraform-plan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  federation:
+    if: github.ref == 'refs/heads/infra/nextops-terraform-adoption'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Report the GitHub OIDC subject for Azure federation
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          endpoint = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          audience = urllib.parse.urlencode({'audience': 'api://AzureADTokenExchange'})
+          request = urllib.request.Request(f'{endpoint}&{audience}', headers={
+              'Authorization': f"Bearer {os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}"
+          })
+          with urllib.request.urlopen(request, timeout=10) as reply:
+              payload = json.load(reply)['value'].split('.')[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"Azure federated identity subject: `{claims['sub']}`\n")
+          PY
+
+  plan:
+    needs: federation
+    if: github.ref == 'refs/heads/infra/nextops-terraform-adoption' && vars.NEXTOPS_TERRAFORM_AZURE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: nextops-terraform-plan-${{ matrix.root }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        root: [shared, dev, qa]
+    defaults:
+      run:
+        working-directory: infrastructure/environment/${{ matrix.root }}
+    env:
+      ROOT: ${{ matrix.root }}
+      NEXTOPS_GROUP: rg-nextops-gitflow
+      ARM_USE_OIDC: 'true'
+      ARM_CLIENT_ID: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').clientId }}
+      ARM_TENANT_ID: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').tenantId }}
+      ARM_SUBSCRIPTION_ID: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').subscriptionId }}
+      TF_VAR_subscription_id: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').subscriptionId }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.16.6'
+          terraform_wrapper: false
+      - name: Sign in with the Terraform identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+      - name: Read existing workload settings
+        if: matrix.root != 'shared'
+        shell: bash
+        run: |
+          vm=$(az vm show --resource-group "$NEXTOPS_GROUP" --name "vm-nextops-$ROOT" -o json)
+          disk_id=$(jq -er '.storageProfile.osDisk.managedDisk.id' <<< "$vm")
+          disk=$(az disk show --ids "$disk_id" -o json)
+          settings=$(jq -ce --argjson disk "$disk" '
+            .osProfile.linuxConfiguration as $linux |
+            if ($linux.disablePasswordAuthentication != true or ($linux.ssh.publicKeys | length) != 1)
+            then error("Expected one existing SSH public key and password authentication disabled")
+            else {
+              admin_username: .osProfile.adminUsername,
+              admin_ssh_public_key: $linux.ssh.publicKeys[0].keyData,
+              os_disk_name: .storageProfile.osDisk.name,
+              os_disk_type: $disk.sku.name,
+              os_disk_size_gb: $disk.diskSizeGb,
+              zone: (.zones[0] // null),
+              secure_boot_enabled: (.securityProfile.uefiSettings.secureBootEnabled // false),
+              vtpm_enabled: (.securityProfile.uefiSettings.vTpmEnabled // false),
+              tags: (.tags // {})
+            }
+            end
+          ' <<< "$vm")
+          ssh_source=$(az network nsg rule show --resource-group "$NEXTOPS_GROUP"             --nsg-name "nsg-nextops-$ROOT" --name 'Allow-SSH-MyIP' --query sourceAddressPrefix -o tsv)
+          test -n "$ssh_source"
+          ip_zones=$(az network public-ip show --resource-group "$NEXTOPS_GROUP"             --name "pip-nextops-$ROOT" -o json | jq -c '.zones // null')
+          {
+            printf 'TF_VAR_vm=%s\n' "$settings"
+            printf 'TF_VAR_ssh_source_prefix=%s\n' "$ssh_source"
+            printf 'TF_VAR_public_ip_zones=%s\n' "$ip_zones"
+          } >> "$GITHUB_ENV"
+      - name: Initialize the dedicated Azure Blob backend
+        run: terraform init -input=false -backend-config=../../backend.hcl
+      - name: Create and check the adoption plan
+        shell: bash
+        run: |
+          plan="$RUNNER_TEMP/nextops-$ROOT.tfplan"
+          log="$RUNNER_TEMP/nextops-$ROOT-plan.log"
+          trap 'rm -f "$plan" "$log"' EXIT
+          if ! terraform plan -input=false -no-color -lock-timeout=60s -out="$plan" >"$log" 2>&1; then
+            grep '^Error:' "$log" || true
+            exit 1
+          fi
+          terraform show -json "$plan" | jq -r '
+            [.resource_changes[]? | select(.mode == "managed")] as $changes |
+            ($changes | map(select(.change.importing != null)) | length) as $imports |
+            "Imports: \($imports)",
+            ($changes[] | select(.change.actions != ["no-op"]) | "\(.address): \(.change.actions | join(", "))"),
+            (if any($changes[]; .change.actions != ["no-op"]) then error("Plan includes Azure resource changes")
+             elif ($imports != 0 and $imports != 5) then error("Unexpected initial import count")
+             else "No Azure resource changes planned" end)
+          ' | tee -a "$GITHUB_STEP_SUMMARY"

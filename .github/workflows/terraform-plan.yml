@@ -122,6 +122,12 @@ jobs:
             grep '^Error:' "$log" || true
             exit 1
           fi
+          terraform show -json "$plan" | jq -c '
+            .resource_changes[]? | select(.type == "azapi_resource" and .name == "vm" and .change.actions != ["no-op"]) |
+            {address, previous_disk_sku: .change.before.body.properties.storageProfile.osDisk.managedDisk.storageAccountType,
+             planned_disk_sku: .change.after.body.properties.storageProfile.osDisk.managedDisk.storageAccountType,
+             disk_sku_unknown: .change.after_unknown.body.properties.storageProfile.osDisk.managedDisk.storageAccountType}
+          ' | tee -a "$GITHUB_STEP_SUMMARY"
           terraform show -json "$plan" | jq -r '
             def drift($before; $after; $path):
               if $before == $after then empty

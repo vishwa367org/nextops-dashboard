@@ -61,6 +61,7 @@ jobs:
     env:
       ROOT: ${{ matrix.root }}
       NEXTOPS_GROUP: rg-nextops-gitflow
+      APPROVED_IMPORT_SHA: ${{ vars.NEXTOPS_TERRAFORM_IMPORT_SHA }}
       ARM_USE_OIDC: 'true'
       ARM_CLIENT_ID: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').clientId }}
       ARM_TENANT_ID: ${{ fromJSON(vars.NEXTOPS_TERRAFORM_AZURE || '{}').tenantId }}
@@ -143,3 +144,18 @@ jobs:
              elif ($imports != 0 and $imports != 5) then error("Unexpected initial import count")
              else "No Azure resource changes planned" end)
           ' | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # A rerun must be approved for this exact commit before it can write state.
+          if [[ "$APPROVED_IMPORT_SHA" != "$GITHUB_SHA" || "$GITHUB_RUN_ATTEMPT" -lt 2 ]]; then
+            exit 0
+          fi
+          if ! terraform apply -input=false -no-color "$plan" >"$log" 2>&1; then
+            grep '^Error:' "$log" || true
+            exit 1
+          fi
+          grep 'Apply complete!' "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! terraform plan -input=false -no-color -detailed-exitcode -lock-timeout=60s >"$log" 2>&1; then
+            grep -E '^Error:|^Plan:' "$log" || true
+            exit 1
+          fi
+          echo 'Post-import plan: no changes' | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,140 @@
+name: Recreate NextOps DEV or QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Environment to recover
+        type: choice
+        required: true
+        default: both
+        options: [dev, qa, both]
+      plan_only:
+        description: Verify the recovery plan without creating resources
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main' && github.repository == 'vishwa367org/nextops-dashboard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        root: ${{ fromJSON(inputs.target == 'both' && '["dev","qa"]' || format('["{0}"]', inputs.target)) }}
+    environment: terraform-recovery-${{ matrix.root }}
+    concurrency:
+      group: nextops-terraform-plan-${{ matrix.root }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infrastructure/environment/${{ matrix.root }}
+    env:
+      ROOT: ${{ matrix.root }}
+      PLAN_ONLY: ${{ inputs.plan_only }}
+      GROUP: rg-nextops-gitflow
+      ARM_USE_OIDC: 'true'
+      ARM_CLIENT_ID: ${{ fromJSON(vars.NEXTOPS_RECOVERY_AZURE || '{}').clientId }}
+      ARM_TENANT_ID: ${{ fromJSON(vars.NEXTOPS_RECOVERY_AZURE || '{}').tenantId }}
+      ARM_SUBSCRIPTION_ID: ${{ fromJSON(vars.NEXTOPS_RECOVERY_AZURE || '{}').subscriptionId }}
+      TF_VAR_subscription_id: ${{ fromJSON(vars.NEXTOPS_RECOVERY_AZURE || '{}').subscriptionId }}
+      RECOVERY_CONFIG: ${{ vars.NEXTOPS_RECOVERY_CONFIG }}
+    steps:
+      - name: Check out recovery source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.16.6'
+          terraform_wrapper: false
+      - name: Sign in to Azure with the recovery identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+      - name: Recreate missing infrastructure from a create-only plan
+        env:
+          TF_VAR_vm_admin_password: ${{ secrets.NEXTOPS_VM_ADMIN_PASSWORD }}
+        shell: bash
+        run: |
+          vm_name="vm-nextops-$ROOT"
+          count=$(az vm list --resource-group "$GROUP" --query "length([?name=='$vm_name'])" -o tsv)
+          if [[ "$count" == 1 ]]; then
+            echo "Existing $ROOT VM retained." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test "$count" = 0
+          test -n "$TF_VAR_vm_admin_password"
+          export TF_VAR_recovery_mode=true
+          export TF_VAR_ssh_source_prefix=$(jq -er '.ssh_source_prefix | select(type == "string" and length > 0)' <<< "$RECOVERY_CONFIG")
+          export TF_VAR_public_ip_zones=$(jq -c '.public_ip_zones // null' <<< "$RECOVERY_CONFIG")
+          export TF_VAR_vm=$(jq -ce --arg root "$ROOT" --arg name "$vm_name" '
+            {admin_username: (.admin_username | select(type == "string" and length > 0)),
+             password_authentication_disabled: false,
+             os_disk_name: (.os_disk_name // ($name + "-os")),
+             os_disk_size_gb: 30, os_disk_type: "StandardSSD_LRS",
+             secure_boot_enabled: true, vtpm_enabled: ($root == "qa"), tags: (.tags // {})}
+          ' <<< "$RECOVERY_CONFIG")
+          test -n "$TF_VAR_vm"
+          terraform init -input=false -backend-config=../../backend.hcl
+          plan="$RUNNER_TEMP/nextops-$ROOT-recovery.tfplan"
+          log="$RUNNER_TEMP/nextops-$ROOT-recovery.log"
+          trap 'rm -f "$plan" "$log"' EXIT
+          if ! terraform plan -input=false -no-color -lock-timeout=120s -out="$plan" >"$log" 2>&1; then
+            grep '^Error:' "$log" || true
+            exit 1
+          fi
+          terraform show -json "$plan" | jq -er '
+            [.resource_changes[]? | select(.mode == "managed")] as $resources |
+            if any($resources[]; .change.actions != ["create"] and .change.actions != ["no-op"]) then
+              error("Recovery only permits creation of missing workload resources")
+            elif any($resources[]; .address == "module.workload.azapi_resource.vm" and .change.actions == ["create"]) then
+              $resources[] | select(.change.actions == ["create"]) | "Create: " + .address
+            else error("Expected the selected VM in the create plan") end
+          ' | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$PLAN_ONLY" == true ]]; then exit 0; fi
+          if ! terraform apply -input=false -no-color "$plan" >"$log" 2>&1; then
+            grep '^Error:' "$log" || true
+            exit 1
+          fi
+          grep '^Apply complete!' "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Restore deployment access and verify VM bootstrap
+        if: ${{ !inputs.plan_only }}
+        shell: bash
+        run: |
+          vm_name="vm-nextops-$ROOT"
+          vm_id=$(az vm show -g "$GROUP" -n "$vm_name" --query id -o tsv)
+          vm_principal=$(az vm show -g "$GROUP" -n "$vm_name" --query identity.principalId -o tsv)
+          registry_id=$(az acr show -g "$GROUP" -n acrnextopsgitflow --query id -o tsv)
+          deploy_principal=$(jq -er '.deploy_principal_id' <<< "$RECOVERY_CONFIG")
+          deploy_role=$(jq -er '.deploy_role_definition_id' <<< "$RECOVERY_CONFIG")
+          [[ "$deploy_principal" =~ ^[[:xdigit:]-]{36}$ ]]
+          [[ "$deploy_role" =~ ^[[:xdigit:]-]{36}$ ]]
+          acr_pull='7f951dda-4ed3-4680-a7ca-43fe172d538d'
+          ensure_role() {
+            local principal="$1" role="$2" scope="$3" existing
+            existing=$(az role assignment list --scope "$scope" --query "[?principalId=='$principal' && ends_with(roleDefinitionId, '/$role')].id | [0]" -o tsv)
+            if [[ -z "$existing" ]]; then
+              az role assignment create --assignee-object-id "$principal" \
+                --assignee-principal-type ServicePrincipal --role "$role" --scope "$scope" -o none
+            fi
+          }
+          ensure_role "$vm_principal" "$acr_pull" "$registry_id"
+          ensure_role "$deploy_principal" "$deploy_role" "$vm_id"
+          ready=$(az vm run-command invoke --ids "$vm_id" --command-id RunShellScript \
+            --scripts 'set -eu' 'timeout 900 cloud-init status --wait' \
+              'systemctl is-active --quiet docker' 'command -v az >/dev/null' 'echo NEXTOPS_BOOTSTRAP_READY' \
+            --query 'value[].message' -o tsv)
+          grep -Fxq NEXTOPS_BOOTSTRAP_READY <<< "$ready"
+          echo "$ROOT VM has Docker, Azure CLI and restored deployment access." >> "$GITHUB_STEP_SUMMARY"

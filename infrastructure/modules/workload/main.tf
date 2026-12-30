@@ -1,3 +1,18 @@
+terraform {
+  required_providers {
+    azapi = {
+      source = "Azure/azapi"
+    }
+    azurerm = {
+      source = "hashicorp/azurerm"
+    }
+  }
+}
+
+variable "resource_group_id" {
+  type = string
+}
+
 variable "environment" {
   type = string
 }
@@ -25,15 +40,14 @@ variable "ssh_source_prefix" {
 
 variable "vm" {
   type = object({
-    admin_username       = string
-    admin_ssh_public_key = string
-    os_disk_name         = string
-    os_disk_type         = string
-    os_disk_size_gb      = number
-    zone                 = optional(string)
-    secure_boot_enabled  = bool
-    vtpm_enabled         = bool
-    tags                 = optional(map(string), {})
+    admin_username                   = string
+    password_authentication_disabled = bool
+    os_disk_name                     = string
+    os_disk_type                     = string
+    os_disk_size_gb                  = number
+    secure_boot_enabled              = bool
+    vtpm_enabled                     = bool
+    tags                             = optional(map(string), {})
   })
 }
 
@@ -109,43 +123,66 @@ resource "azurerm_network_interface" "this" {
   }
 }
 
-resource "azurerm_linux_virtual_machine" "this" {
-  name                            = "vm-nextops-${var.environment}"
-  resource_group_name             = var.resource_group_name
-  location                        = var.location
-  size                            = "Standard_D2alds_v6"
-  network_interface_ids           = [azurerm_network_interface.this.id]
-  admin_username                  = var.vm.admin_username
-  disable_password_authentication = true
-  zone                            = var.vm.zone
-  secure_boot_enabled             = var.vm.secure_boot_enabled
-  vtpm_enabled                    = var.vm.vtpm_enabled
-  tags                            = var.vm.tags
-
-  admin_ssh_key {
-    username   = var.vm.admin_username
-    public_key = var.vm.admin_ssh_public_key
-  }
-
-  os_disk {
-    name                 = var.vm.os_disk_name
-    caching              = "ReadWrite"
-    storage_account_type = var.vm.os_disk_type
-    disk_size_gb         = var.vm.os_disk_size_gb
-  }
-
-  source_image_reference {
-    publisher = "canonical"
-    offer     = "ubuntu-24_04-lts"
-    sku       = "server"
-    version   = "latest"
-  }
+# Adopt the VM through ARM without supplying its write-only administrator password.
+resource "azapi_resource" "vm" {
+  type      = "Microsoft.Compute/virtualMachines@2024-11-01"
+  name      = "vm-nextops-${var.environment}"
+  parent_id = var.resource_group_id
+  location  = var.location
+  tags      = var.vm.tags
 
   identity {
     type = "SystemAssigned"
   }
 
-  boot_diagnostics {}
+  body = {
+    properties = {
+      hardwareProfile = {
+        vmSize = "Standard_D2alds_v6"
+      }
+      networkProfile = {
+        networkInterfaces = [{
+          id = azurerm_network_interface.this.id
+        }]
+      }
+      osProfile = {
+        adminUsername = var.vm.admin_username
+        linuxConfiguration = {
+          disablePasswordAuthentication = var.vm.password_authentication_disabled
+        }
+      }
+      storageProfile = {
+        imageReference = {
+          publisher = "canonical"
+          offer     = "ubuntu-24_04-lts"
+          sku       = "server"
+          version   = "latest"
+        }
+        osDisk = {
+          name         = var.vm.os_disk_name
+          osType       = "Linux"
+          caching      = "ReadWrite"
+          createOption = "FromImage"
+          diskSizeGB   = var.vm.os_disk_size_gb
+          managedDisk = {
+            storageAccountType = var.vm.os_disk_type
+          }
+        }
+      }
+      securityProfile = {
+        securityType = "TrustedLaunch"
+        uefiSettings = {
+          secureBootEnabled = var.vm.secure_boot_enabled
+          vTpmEnabled       = var.vm.vtpm_enabled
+        }
+      }
+      diagnosticsProfile = {
+        bootDiagnostics = {
+          enabled = true
+        }
+      }
+    }
+  }
 
   lifecycle {
     prevent_destroy = true

@@ -36,3 +36,13 @@ The [adoption run](https://github.com/vishwa367org/nextops-dashboard/actions/run
 Azure showed VM managed identities with ACR pull access, a GitHub publishing principal with ACR push access, and two deployment principals with the custom `NextOps VM Run Command Operator` role at their respective VM scopes. The current roots adopt the VM identities with the VMs. The existing role assignments, custom role definition, and Entra app registrations and federated credentials require their own verified import IDs before adoption.
 
 GitHub Actions checks formatting and validates all three roots without an Azure connection. The separate import-plan workflow uses the planning identity on the adoption branch and rejects plans that propose Azure resource changes.
+
+## Recreate missing DEV or QA infrastructure
+
+Open [Recreate NextOps DEV or QA](https://github.com/vishwa367org/nextops-dashboard/actions/workflows/terraform-recover.yml) in GitHub Actions. Select **Run workflow** from `main`. The default target is **both**. Choose **dev** or **qa** for a single environment. Leave **Verify the recovery plan without creating resources** unchecked for recovery.
+
+Recovery uses the existing shared resource group, subnets, ACR, and Azure Blob state. It checks for the selected VM and applies only a saved plan that creates missing workload resources. The recovery workflow uses the existing DEV and QA state keys and checks out the separately validated Terraform source at commit `c226ba2b6851198bbf5388b7e33a32453f28eae1`. Run a fresh validation before updating that pin in the main-branch workflow.
+
+The `terraform-recovery-dev` and `terraform-recovery-qa` GitHub environments restrict deployments to `main`. Each stores its recovery settings in `NEXTOPS_RECOVERY_CONFIG`, Azure OIDC identifiers in `NEXTOPS_RECOVERY_AZURE`, and its VM password in the encrypted `NEXTOPS_VM_ADMIN_PASSWORD` secret. Terraform passes the password to Azure as a write-only value. The recovery identity is separate from the read-only planning identity.
+
+The workflow restores ACR pull for the new VM identity and the Run Command role for the existing environment deployment principal. It checks cloud-init, Docker and Azure CLI readiness. Use the frontend deployment workflow to deploy an application image. A rebuilt OS disk starts with the configured base image, and Azure can allocate a different public IP. Preserve or restore workload data separately when needed.

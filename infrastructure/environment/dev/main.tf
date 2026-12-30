@@ -63,7 +63,6 @@ variable "vm" {
     os_disk_name                     = string
     os_disk_type                     = string
     os_disk_size_gb                  = number
-    os_disk_type                     = optional(string, "StandardSSD_LRS")
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
     tags                             = optional(map(string), {})

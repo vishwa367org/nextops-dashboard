@@ -123,13 +123,33 @@ resource "azurerm_network_interface" "this" {
   }
 }
 
-# Adopt the VM through ARM without supplying its write-only administrator password.
+locals {
+  vm_type = "Microsoft.Compute/virtualMachines@2024-11-01"
+  vm_name = "vm-nextops-${var.environment}"
+
+  existing = data.azapi_resource.existing_vm.output.properties
+  os_disk  = local.existing.storageProfile.osDisk
+}
+
+data "azapi_resource" "existing_vm" {
+  type        = local.vm_type
+  resource_id = "${var.resource_group_id}/providers/Microsoft.Compute/virtualMachines/${local.vm_name}"
+
+  response_export_values = [
+    "properties.additionalCapabilities",
+    "properties.networkProfile",
+    "properties.osProfile",
+    "properties.storageProfile",
+  ]
+}
+
+# Preserve the ARM defaults returned for the existing VM during adoption.
 resource "azapi_resource" "vm" {
-  type      = "Microsoft.Compute/virtualMachines@2024-11-01"
-  name      = "vm-nextops-${var.environment}"
+  type      = local.vm_type
+  name      = local.vm_name
   parent_id = var.resource_group_id
   location  = var.location
-  tags      = var.vm.tags
+  tags      = length(var.vm.tags) == 0 ? null : var.vm.tags
 
   identity {
     type = "SystemAssigned"
@@ -137,38 +157,39 @@ resource "azapi_resource" "vm" {
 
   body = {
     properties = {
+      additionalCapabilities = local.existing.additionalCapabilities
       hardwareProfile = {
         vmSize = "Standard_D2alds_v6"
       }
-      networkProfile = {
-        networkInterfaces = [{
+      networkProfile = merge(local.existing.networkProfile, {
+        networkInterfaces = [merge(local.existing.networkProfile.networkInterfaces[0], {
           id = azurerm_network_interface.this.id
-        }]
-      }
-      osProfile = {
+        })]
+      })
+      osProfile = merge(local.existing.osProfile, {
         adminUsername = var.vm.admin_username
-        linuxConfiguration = {
+        linuxConfiguration = merge(local.existing.osProfile.linuxConfiguration, {
           disablePasswordAuthentication = var.vm.password_authentication_disabled
-        }
-      }
-      storageProfile = {
+        })
+      })
+      storageProfile = merge(local.existing.storageProfile, {
         imageReference = {
           publisher = "canonical"
           offer     = "ubuntu-24_04-lts"
           sku       = "server"
           version   = "latest"
         }
-        osDisk = {
-          name         = var.vm.os_disk_name
-          osType       = "Linux"
-          caching      = "ReadWrite"
-          createOption = "FromImage"
-          diskSizeGB   = var.vm.os_disk_size_gb
-          managedDisk = {
-            storageAccountType = var.vm.os_disk_type
-          }
-        }
-      }
+        osDisk = merge(local.os_disk, {
+          name       = var.vm.os_disk_name
+          caching    = "ReadWrite"
+          diskSizeGB = var.vm.os_disk_size_gb
+          managedDisk = merge(local.os_disk.managedDisk,
+            try(local.os_disk.managedDisk.storageAccountType, null) == null ? {} : {
+              storageAccountType = var.vm.os_disk_type
+            }
+          )
+        })
+      })
       securityProfile = {
         securityType = "TrustedLaunch"
         uefiSettings = {

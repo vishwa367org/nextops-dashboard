@@ -43,7 +43,6 @@ variable "vm" {
     admin_username                   = string
     password_authentication_disabled = bool
     os_disk_name                     = string
-    os_disk_type                     = string
     os_disk_size_gb                  = number
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
@@ -184,11 +183,6 @@ resource "azapi_resource" "vm" {
           name       = var.vm.os_disk_name
           caching    = "ReadWrite"
           diskSizeGB = var.vm.os_disk_size_gb
-          managedDisk = merge(local.os_disk.managedDisk,
-            try(local.os_disk.managedDisk.storageAccountType, null) == null ? {} : {
-              storageAccountType = var.vm.os_disk_type
-            }
-          )
         })
       })
       securityProfile = {

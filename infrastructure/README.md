@@ -10,6 +10,14 @@ The Terraform roots in this directory adopt the existing NextOps Azure resources
 
 Azure showed both VMs deallocated at discovery. Each NSG is attached to its workload subnet. Both VMs use Ubuntu 24.04 and size `Standard_D2alds_v6`. The OS disks are configured within their respective VM resources.
 
+| VM settings | DEV | QA |
+| --- | --- | --- |
+| OS disk name | `vm-nextops-dev_OsDisk_1_5885a19026a848b7bda2bbe9f9f1d665` | `vm-nextops-qa_OsDisk_1_f11bcf7acf81466287cec28209fbca44` |
+| OS disk type and size | `StandardSSD_LRS`, 30 GiB | `StandardSSD_LRS`, 30 GiB |
+| VM availability zone | None | None |
+| Secure Boot | Enabled | Enabled |
+| vTPM | Disabled | Enabled |
+
 ## State and first plan
 
 Provide an approved Azure Storage account and existing blob container before initializing the backend. Use Microsoft Entra authentication with blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. Configure a Terraform identity with access to the state container and Azure resources before enabling an authenticated workflow.

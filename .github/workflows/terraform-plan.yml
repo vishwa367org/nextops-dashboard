@@ -87,6 +87,7 @@ jobs:
         shell: bash
         run: |
           vm=$(az vm show --resource-group "$NEXTOPS_GROUP" --name "vm-nextops-$ROOT" -o json)
+          jq -c '{os_profile_fields: (.osProfile | keys? // []), linux_fields: (.osProfile.linuxConfiguration | keys? // []), password_disabled: .osProfile.linuxConfiguration.disablePasswordAuthentication, public_key_count: (.osProfile.linuxConfiguration.ssh.publicKeys | length)}' <<< "$vm"
           disk_id=$(jq -er '.storageProfile.osDisk.managedDisk.id' <<< "$vm")
           disk=$(az disk show --ids "$disk_id" -o json)
           settings=$(jq -ce --argjson disk "$disk" '
@@ -101,7 +102,7 @@ jobs:
               os_disk_size_gb: $disk.diskSizeGb,
               zone: (.zones[0] // null),
               secure_boot_enabled: (.securityProfile.uefiSettings.secureBootEnabled // false),
-              vtpm_enabled: (.securityProfile.uefiSettings.vTpmEnabled // false),
+              vtpm_enabled: (.securityProfile.uefiSettings.vTpmEnabled // .securityProfile.uefiSettings.vtpmEnabled // false),
               tags: (.tags // {})
             }
             end
@@ -130,7 +131,7 @@ jobs:
             [.resource_changes[]? | select(.mode == "managed")] as $changes |
             ($changes | map(select(.change.importing != null)) | length) as $imports |
             "Imports: \($imports)",
-            ($changes[] | select(.change.actions != ["no-op"]) | "\(.address): \(.change.actions | join(", "))"),
+            ($changes[] | select(.change.actions != ["no-op"]) | "\(.address): \(.change.actions | join(", ")) [\(.change | .before as $before | .after as $after | [($after // {} | keys[]) as $key | select($before[$key] != $after[$key]) | $key] | join(", "))]"),
             (if any($changes[]; .change.actions != ["no-op"]) then error("Plan includes Azure resource changes")
              elif ($imports != 0 and $imports != 5) then error("Unexpected initial import count")
              else "No Azure resource changes planned" end)

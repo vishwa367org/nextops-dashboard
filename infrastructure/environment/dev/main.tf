@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.7.0, < 2.0.0"
+  required_version = ">= 1.11.0, < 2.0.0"
 
   required_providers {
     azapi = {
@@ -44,6 +44,18 @@ variable "public_ip_zones" {
   description = "Availability zones from the existing public IP."
 }
 
+variable "recovery_mode" {
+  type    = bool
+  default = false
+}
+
+variable "vm_admin_password" {
+  type      = string
+  default   = null
+  sensitive = true
+  ephemeral = true
+}
+
 variable "vm" {
   type = object({
     admin_username                   = string
@@ -51,6 +63,8 @@ variable "vm" {
     os_disk_name                     = string
     os_disk_type                     = string
     os_disk_size_gb                  = number
+    os_disk_type                     = optional(string, "StandardSSD_LRS")
+    admin_ssh_public_key             = optional(string)
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
     tags                             = optional(map(string), {})
@@ -76,29 +90,36 @@ module "workload" {
   ssh_source_prefix   = var.ssh_source_prefix
   vm                  = var.vm
   public_ip_zones     = var.public_ip_zones
+  recovery_mode      = var.recovery_mode
+  vm_admin_password  = var.vm_admin_password
 }
 
 import {
-  to = module.workload.azurerm_network_security_group.this
-  id = "${local.group_id}/providers/Microsoft.Network/networkSecurityGroups/nsg-nextops-dev"
+  for_each = var.recovery_mode ? {} : { existing = "${local.group_id}/providers/Microsoft.Network/networkSecurityGroups/nsg-nextops-dev" }
+  to       = module.workload.azurerm_network_security_group.this
+  id       = each.value
 }
 
 import {
-  to = module.workload.azurerm_subnet_network_security_group_association.this
-  id = local.subnet_id
+  for_each = var.recovery_mode ? {} : { existing = local.subnet_id }
+  to       = module.workload.azurerm_subnet_network_security_group_association.this
+  id       = each.value
 }
 
 import {
-  to = module.workload.azurerm_public_ip.this
-  id = "${local.group_id}/providers/Microsoft.Network/publicIPAddresses/pip-nextops-dev"
+  for_each = var.recovery_mode ? {} : { existing = "${local.group_id}/providers/Microsoft.Network/publicIPAddresses/pip-nextops-dev" }
+  to       = module.workload.azurerm_public_ip.this
+  id       = each.value
 }
 
 import {
-  to = module.workload.azurerm_network_interface.this
-  id = "${local.group_id}/providers/Microsoft.Network/networkInterfaces/${local.nic_name}"
+  for_each = var.recovery_mode ? {} : { existing = "${local.group_id}/providers/Microsoft.Network/networkInterfaces/${local.nic_name}" }
+  to       = module.workload.azurerm_network_interface.this
+  id       = each.value
 }
 
 import {
-  to = module.workload.azapi_resource.vm
-  id = "${local.group_id}/providers/Microsoft.Compute/virtualMachines/vm-nextops-dev?api-version=2024-11-01"
+  for_each = var.recovery_mode ? {} : { existing = "${local.group_id}/providers/Microsoft.Compute/virtualMachines/vm-nextops-dev?api-version=2024-11-01" }
+  to       = module.workload.azapi_resource.vm
+  id       = each.value
 }

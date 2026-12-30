@@ -38,7 +38,7 @@ jobs:
           terraform_version: '1.16.6'
           terraform_wrapper: false
       - name: Check formatting
-        run: terraform fmt -check -recursive ../../
+        run: terraform fmt -check -diff -recursive ../../
       - name: Initialize providers and modules without an Azure backend
         run: terraform init -backend=false -input=false
       - name: Validate configuration

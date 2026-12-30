@@ -20,9 +20,9 @@ Azure showed both VMs deallocated at discovery. Each NSG is attached to its work
 
 ## State and first plan
 
-The dedicated state account is `stnextopstf1f40f95c` in `rg-nextops-tfstate`, with a private `tfstate` container. The account uses Microsoft Entra authorization, blob versioning, and soft delete. Initialize each Terraform root with [`backend.hcl`](backend.hcl) and grant its planning identity blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. Configure a Terraform identity with access to the state container and Azure resources before enabling an authenticated workflow.
+The dedicated state account is `stnextopstf1f40f95c` in `rg-nextops-tfstate`, with a private `tfstate` container. The account uses Microsoft Entra authorization, blob versioning, and soft delete. Initialize each Terraform root with [`backend.hcl`](backend.hcl) and grant its planning identity blob data access scoped to the state container. The repo's existing image publish and deployment identities have workload permissions. The dedicated planning identity (`mi-nextops-terraform-plan`) holds Reader on the workload resource group and Storage Blob Data Contributor on the private state container. Its GitHub OIDC trust is bound to the immutable repository IDs and adoption branch.
 
-Set the subscription ID for every root. For DEV and QA, provide an untracked `terraform.tfvars` with the existing SSH source restriction, VM admin username and SSH public key, OS disk name/type/size, VM zone and security settings, and public IP zones if configured. Use the values from the live Azure resources. Keep private SSH keys out of Terraform inputs.
+Set the subscription ID for every root. For DEV and QA, provide an untracked `terraform.tfvars` with the existing SSH source restriction on the NSG, VM admin username, password-authentication setting, OS disk name/type/size, VM security settings, and public IP zones if configured. Both existing VMs use password authentication. The AzAPI VM resource imports the current Azure configuration without taking an administrator password as a Terraform input. GitHub Actions reads the required workload settings from Azure.
 
 ```sh
 terraform -chdir=infrastructure/environment/shared init -backend-config=../../backend.hcl
@@ -35,4 +35,4 @@ Repeat initialization and planning with each workload root after importing share
 
 Azure showed VM managed identities with ACR pull access, a GitHub publishing principal with ACR push access, and two deployment principals with the custom `NextOps VM Run Command Operator` role at their respective VM scopes. The current roots adopt the VM identities with the VMs. The existing role assignments, custom role definition, and Entra app registrations and federated credentials require their own verified import IDs before adoption.
 
-GitHub Actions checks formatting and validates all three roots without an Azure connection. Live planning, import, and apply require the approved backend and authenticated access described above.
+GitHub Actions checks formatting and validates all three roots without an Azure connection. The separate import-plan workflow uses the planning identity on the adoption branch and rejects plans that propose Azure resource changes.

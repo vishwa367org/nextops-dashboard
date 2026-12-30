@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   group: frontend-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -46,7 +46,7 @@ jobs:
         run: npm ci --include=dev
 
       - name: Lint frontend
-        run: npm run lint -- --fix
+        run: npm run lint
 
       - name: Check dependency vulnerabilities
         run: npm audit --audit-level=high
@@ -99,6 +99,29 @@ jobs:
         if: always()
         run: docker rm -f nextops-ci || true
 
+      - name: Export validated Docker image
+        id: image-export
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          mkdir -p image-artifact
+
+          docker image inspect \
+            --format='{{.Id}}' \
+            nextops-dashboard:ci \
+            > image-artifact/image-id.txt
+
+          docker save nextops-dashboard:ci \
+            | gzip > image-artifact/frontend-image.tar.gz
+
+          cd image-artifact
+
+          sha256sum frontend-image.tar.gz \
+            > frontend-image.tar.gz.sha256
+
+          echo "Validated image exported"
+
 
   publish:
     name: Publish Frontend Image
@@ -146,11 +169,6 @@ jobs:
 
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
-      - name: Build Docker image
-        env:
-          IMAGE: ${{ steps.metadata.outputs.image }}
-        run: docker build --pull -t "$IMAGE" .
-
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
         with:
@@ -188,6 +206,31 @@ jobs:
             echo "- Image: $IMAGE"
             echo "- Digest: $DIGEST_REF"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore and verify validated image
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd image-artifact
+
+          sha256sum -c frontend-image.tar.gz.sha256
+
+          gzip -dc frontend-image.tar.gz | docker load
+
+          EXPECTED_ID="$(cat image-id.txt)"
+
+          ACTUAL_ID="$(docker image inspect \
+            --format='{{.Id}}' \
+            nextops-dashboard:ci)"
+
+          test "$EXPECTED_ID" = "$ACTUAL_ID"
+
+          docker tag nextops-dashboard:ci "$IMAGE"
+
+          echo "VALIDATED_IMAGE_RESTORED"
   
   deploy:
     name: Deploy NextOps Frontend

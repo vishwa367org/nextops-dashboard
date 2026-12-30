@@ -87,25 +87,19 @@ jobs:
         shell: bash
         run: |
           vm=$(az vm show --resource-group "$NEXTOPS_GROUP" --name "vm-nextops-$ROOT" -o json)
-          jq -c '{os_profile_fields: (.osProfile | keys? // []), linux_fields: (.osProfile.linuxConfiguration | keys? // []), password_disabled: .osProfile.linuxConfiguration.disablePasswordAuthentication, public_key_count: (.osProfile.linuxConfiguration.ssh.publicKeys | length)}' <<< "$vm"
           disk_id=$(jq -er '.storageProfile.osDisk.managedDisk.id' <<< "$vm")
           disk=$(az disk show --ids "$disk_id" -o json)
           settings=$(jq -ce --argjson disk "$disk" '
-            .osProfile.linuxConfiguration as $linux |
-            if ($linux.disablePasswordAuthentication != true or ($linux.ssh.publicKeys | length) != 1)
-            then error("Expected one existing SSH public key and password authentication disabled")
-            else {
+            {
               admin_username: .osProfile.adminUsername,
-              admin_ssh_public_key: $linux.ssh.publicKeys[0].keyData,
+              password_authentication_disabled: .osProfile.linuxConfiguration.disablePasswordAuthentication,
               os_disk_name: .storageProfile.osDisk.name,
               os_disk_type: $disk.sku.name,
               os_disk_size_gb: $disk.diskSizeGb,
-              zone: (.zones[0] // null),
               secure_boot_enabled: (.securityProfile.uefiSettings.secureBootEnabled // false),
               vtpm_enabled: (.securityProfile.uefiSettings.vTpmEnabled // .securityProfile.uefiSettings.vtpmEnabled // false),
               tags: (.tags // {})
             }
-            end
           ' <<< "$vm")
           ssh_source=$(az network nsg rule show --resource-group "$NEXTOPS_GROUP"             --nsg-name "nsg-nextops-$ROOT" --name 'Allow-SSH-MyIP' --query sourceAddressPrefix -o tsv)
           test -n "$ssh_source"

@@ -122,10 +122,23 @@ jobs:
             exit 1
           fi
           terraform show -json "$plan" | jq -r '
+            def drift($before; $after; $path):
+              if $before == $after then empty
+              elif (($before | type) == "object" or ($after | type) == "object") then
+                (if ($before | type) == "object" then $before else {} end) as $old |
+                (if ($after | type) == "object" then $after else {} end) as $new |
+                (($old | keys) + ($new | keys) | unique[]) as $key |
+                drift($old[$key]; $new[$key]; $path + [$key])
+              elif (($before | type) == "array" and ($after | type) == "array" and ($before | length) == ($after | length)) then
+                range(0; $after | length) as $i | drift($before[$i]; $after[$i]; $path + [$i])
+              else ($path | map(tostring) | join(".")) end;
             [.resource_changes[]? | select(.mode == "managed")] as $changes |
             ($changes | map(select(.change.importing != null)) | length) as $imports |
             "Imports: \($imports)",
-            ($changes[] | select(.change.actions != ["no-op"]) | "\(.address): \(.change.actions | join(", ")) [\(.change | .before as $before | .after as $after | [($after // {} | keys[]) as $key | select($before[$key] != $after[$key]) | $key] | join(", "))]"),
+            ($changes[] | select(.change.actions != ["no-op"]) |
+              .address as $address | .change as $change |
+              "\($address): \($change.actions | join(", "))",
+              ([drift($change.before; $change.after; [])] | .[] | "  \(.)")),
             (if any($changes[]; .change.actions != ["no-op"]) then error("Plan includes Azure resource changes")
              elif ($imports != 0 and $imports != 5) then error("Unexpected initial import count")
              else "No Azure resource changes planned" end)

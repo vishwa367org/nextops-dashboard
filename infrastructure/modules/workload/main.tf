@@ -1,4 +1,6 @@
 terraform {
+  required_version = ">= 1.11.0, < 2.0.0"
+
   required_providers {
     azapi = {
       source = "Azure/azapi"
@@ -38,12 +40,26 @@ variable "ssh_source_prefix" {
   description = "Source address or CIDR already configured on Allow-SSH-MyIP."
 }
 
+variable "recovery_mode" {
+  type    = bool
+  default = false
+}
+
+variable "vm_admin_password" {
+  type      = string
+  default   = null
+  sensitive = true
+  ephemeral = true
+}
+
 variable "vm" {
   type = object({
     admin_username                   = string
     password_authentication_disabled = bool
     os_disk_name                     = string
     os_disk_size_gb                  = number
+    os_disk_type                     = optional(string, "StandardSSD_LRS")
+    admin_ssh_public_key             = optional(string)
     secure_boot_enabled              = bool
     vtpm_enabled                     = bool
     tags                             = optional(map(string), {})
@@ -126,11 +142,13 @@ locals {
   vm_type = "Microsoft.Compute/virtualMachines@2024-11-01"
   vm_name = "vm-nextops-${var.environment}"
 
-  existing = data.azapi_resource.existing_vm.output.properties
-  os_disk  = local.existing.storageProfile.osDisk
+  existing = var.recovery_mode ? null : data.azapi_resource.existing_vm[0].output.properties
+  os_disk  = try(local.existing.storageProfile.osDisk, null)
 }
 
 data "azapi_resource" "existing_vm" {
+  count = var.recovery_mode ? 0 : 1
+
   type        = local.vm_type
   resource_id = "${var.resource_group_id}/providers/Microsoft.Compute/virtualMachines/${local.vm_name}"
 
@@ -155,7 +173,73 @@ resource "azapi_resource" "vm" {
     identity_ids = []
   }
 
-  body = {
+  sensitive_body = var.recovery_mode && !var.vm.password_authentication_disabled ? {
+    properties = {
+      osProfile = {
+        adminPassword = var.vm_admin_password
+      }
+    }
+  } : null
+
+  sensitive_body_version = var.recovery_mode && !var.vm.password_authentication_disabled ? {
+    "properties.osProfile.adminPassword" = "1"
+  } : null
+
+  body = jsondecode(var.recovery_mode ? jsonencode({
+    properties = {
+      hardwareProfile = { vmSize = "Standard_D2alds_v6" }
+      networkProfile = {
+        networkInterfaces = [{
+          id = azurerm_network_interface.this.id
+          properties = {
+            primary      = true
+            deleteOption = "Detach"
+          }
+        }]
+      }
+      osProfile = {
+        adminUsername = var.vm.admin_username
+        computerName  = local.vm_name
+        customData    = filebase64("${path.module}/cloud-init.yaml")
+        linuxConfiguration = merge({
+          disablePasswordAuthentication = var.vm.password_authentication_disabled
+          provisionVMAgent              = true
+        }, var.vm.password_authentication_disabled ? {
+          ssh = {
+            publicKeys = [{
+              path    = "/home/${var.vm.admin_username}/.ssh/authorized_keys"
+              keyData = var.vm.admin_ssh_public_key
+            }]
+          }
+        } : {})
+      }
+      storageProfile = {
+        imageReference = {
+          publisher = "canonical"
+          offer     = "ubuntu-24_04-lts"
+          sku       = "server"
+          version   = "latest"
+        }
+        osDisk = {
+          name         = var.vm.os_disk_name
+          osType       = "Linux"
+          caching      = "ReadWrite"
+          createOption = "FromImage"
+          diskSizeGB   = var.vm.os_disk_size_gb
+          deleteOption = "Delete"
+          managedDisk  = { storageAccountType = var.vm.os_disk_type }
+        }
+      }
+      securityProfile = {
+        securityType = "TrustedLaunch"
+        uefiSettings = {
+          secureBootEnabled = var.vm.secure_boot_enabled
+          vTpmEnabled       = var.vm.vtpm_enabled
+        }
+      }
+      diagnosticsProfile = { bootDiagnostics = { enabled = true } }
+    }
+  }) : jsonencode({
     properties = {
       additionalCapabilities = local.existing.additionalCapabilities
       hardwareProfile = {
@@ -202,7 +286,7 @@ resource "azapi_resource" "vm" {
         }
       }
     }
-  }
+  }))
 
   lifecycle {
     prevent_destroy = true

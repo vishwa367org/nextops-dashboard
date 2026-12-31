@@ -29,6 +29,10 @@ jobs:
     name: Lint, Build and Docker Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      image_id: ${{ steps.image-export.outputs.image_id }}
+      archive_sha: ${{ steps.image-export.outputs.archive_sha }}
+      artifact_name: ${{ steps.image-export.outputs.artifact_name }}
 
     steps:
       - name: Checkout source code
@@ -104,12 +108,17 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          umask 077
 
           mkdir -p image-artifact
 
-          docker image inspect \
+          IMAGE_ID="$(docker image inspect \
             --format='{{.Id}}' \
-            nextops-dashboard:ci \
+            nextops-dashboard:ci)"
+
+          [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          printf '%s\n' "$IMAGE_ID" \
             > image-artifact/image-id.txt
 
           docker save nextops-dashboard:ci \
@@ -120,12 +129,80 @@ jobs:
           sha256sum frontend-image.tar.gz \
             > frontend-image.tar.gz.sha256
 
-          echo "Validated image exported"
+          ARCHIVE_SHA="$(sha256sum frontend-image.tar.gz \
+            | cut -d ' ' -f 1)"
 
+          echo "image_id=$IMAGE_ID" >> "$GITHUB_OUTPUT"
+          echo "archive_sha=$ARCHIVE_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=nextops-frontend-image-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
+          {
+            echo "## Validated Docker Image"
+            echo "- Image ID: $IMAGE_ID"
+            echo "- Archive SHA256: $ARCHIVE_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "VALIDATED_IMAGE_EXPORTED"
+
+      - name: Upload validated Docker image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nextops-frontend-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image-artifact/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+ 
+  verify-artifact:
+    name: Verify Docker Artifact Transfer
+    needs: validate
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download Docker artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.validate.outputs.artifact_name }}
+          path: image-artifact/
+
+      - name: Verify and load image
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.validate.outputs.image_id }}
+          EXPECTED_ARCHIVE_SHA: ${{ needs.validate.outputs.archive_sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd image-artifact
+
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ ]]
+
+          sha256sum -c frontend-image.tar.gz.sha256
+
+          ACTUAL_SHA="$(sha256sum frontend-image.tar.gz \
+            | cut -d ' ' -f 1)"
+
+          test "$ACTUAL_SHA" = "$EXPECTED_ARCHIVE_SHA"
+          test "$(cat image-id.txt)" = "$EXPECTED_IMAGE_ID"
+
+          gzip -dc frontend-image.tar.gz | docker load
+
+          ACTUAL_ID="$(docker image inspect \
+            --format='{{.Id}}' nextops-dashboard:ci)"
+
+          test "$ACTUAL_ID" = "$EXPECTED_IMAGE_ID"
+
+          echo "ARTIFACT_TRANSFER_VERIFIED"
+  
   publish:
     name: Publish Frontend Image
-    needs: validate
+    needs: [validate, verify-artifact]
 
     outputs:
       image_ref: ${{ steps.image-digest.outputs.image_ref }}
@@ -153,21 +230,67 @@ jobs:
       TARGET_ENV: ${{ github.ref == 'refs/heads/develop' && 'dev' || 'qa' }}
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-
       - name: Generate image tag
         id: metadata
+        shell: bash
         run: |
-          [[ "$ACR_LOGIN_SERVER" =~ ^[a-z0-9-]+\.azurecr\.io$ ]]
+          set -Eeuo pipefail
+
+          test "$ACR_LOGIN_SERVER" = "acrnextopsgitflow.azurecr.io"
+          test "$ACR_NAME" = "acrnextopsgitflow"
 
           SHORT_SHA="${GITHUB_SHA:0:7}"
+
           TAG="${TARGET_ENV}-${SHORT_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
           IMAGE="${ACR_LOGIN_SERVER}/${IMAGE_NAME}:${TAG}"
 
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Download validated Docker image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.validate.outputs.artifact_name }}
+          path: image-artifact/
+
+      - name: Restore and verify validated image
+        env:
+          IMAGE: ${{ steps.metadata.outputs.image }}
+          EXPECTED_IMAGE_ID: ${{ needs.validate.outputs.image_id }}
+          EXPECTED_ARCHIVE_SHA: ${{ needs.validate.outputs.archive_sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd image-artifact
+
+          test -s frontend-image.tar.gz
+          test -s frontend-image.tar.gz.sha256
+          test -s image-id.txt
+
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ ]]
+
+          sha256sum -c frontend-image.tar.gz.sha256
+
+          ACTUAL_ARCHIVE_SHA="$(sha256sum frontend-image.tar.gz \
+            | cut -d ' ' -f 1)"
+
+          test "$ACTUAL_ARCHIVE_SHA" = "$EXPECTED_ARCHIVE_SHA"
+
+          test "$(cat image-id.txt)" = "$EXPECTED_IMAGE_ID"
+
+          gzip -dc frontend-image.tar.gz | docker load
+
+          ACTUAL_IMAGE_ID="$(docker image inspect \
+            --format='{{.Id}}' nextops-dashboard:ci)"
+
+          test "$ACTUAL_IMAGE_ID" = "$EXPECTED_IMAGE_ID"
+
+          docker tag nextops-dashboard:ci "$IMAGE"
+
+          echo "VALIDATED_IMAGE_RESTORED"
+          echo "IMAGE_INTEGRITY_VERIFIED"
 
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
@@ -179,7 +302,7 @@ jobs:
       - name: Login to ACR
         run: az acr login --name "$ACR_NAME"
 
-      - name: Push Docker image
+      - name: Push validated Docker image
         env:
           IMAGE: ${{ steps.metadata.outputs.image }}
         run: docker push "$IMAGE"
@@ -188,49 +311,36 @@ jobs:
         id: image-digest
         env:
           IMAGE: ${{ steps.metadata.outputs.image }}
-        shell: bash
-        run: |
-          set -eu
-
-          DIGEST_REF=$(docker image inspect \
-            --format='{{index .RepoDigests 0}}' "$IMAGE")
-
-          [[ "$DIGEST_REF" =~ ^acrnextopsgitflow\.azurecr\.io/nextops-dashboard@sha256:[a-f0-9]{64}$ ]]
-
-          echo "image_ref=$DIGEST_REF" >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## NextOps Frontend Image Published"
-            echo "- Environment: $TARGET_ENV"
-            echo "- Commit: $GITHUB_SHA"
-            echo "- Image: $IMAGE"
-            echo "- Digest: $DIGEST_REF"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Restore and verify validated image
-        env:
-          IMAGE: ${{ steps.metadata.outputs.image }}
+          EXPECTED_IMAGE_ID: ${{ needs.validate.outputs.image_id }}
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          cd image-artifact
+          DIGEST_REF="$(docker image inspect \
+            --format='{{index .RepoDigests 0}}' "$IMAGE")"
 
-          sha256sum -c frontend-image.tar.gz.sha256
+          [[ "$DIGEST_REF" =~ ^acrnextopsgitflow\.azurecr\.io/nextops-dashboard@sha256:[a-f0-9]{64}$ ]]
 
-          gzip -dc frontend-image.tar.gz | docker load
+          ACTUAL_IMAGE_ID="$(docker image inspect \
+            --format='{{.Id}}' "$IMAGE")"
 
-          EXPECTED_ID="$(cat image-id.txt)"
+          test "$ACTUAL_IMAGE_ID" = "$EXPECTED_IMAGE_ID"
 
-          ACTUAL_ID="$(docker image inspect \
-            --format='{{.Id}}' \
-            nextops-dashboard:ci)"
+          echo "image_ref=$DIGEST_REF" >> "$GITHUB_OUTPUT"
 
-          test "$EXPECTED_ID" = "$ACTUAL_ID"
+          {
+            echo "## NextOps Validated Image Published"
+            echo "- Environment: $TARGET_ENV"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Image: $IMAGE"
+            echo "- Image ID: $ACTUAL_IMAGE_ID"
+            echo "- Registry Digest: $DIGEST_REF"
+            echo "- Artifact Integrity: Verified"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          docker tag nextops-dashboard:ci "$IMAGE"
-
-          echo "VALIDATED_IMAGE_RESTORED"
+      - name: Logout from ACR
+        if: always()
+        run: docker logout "$ACR_LOGIN_SERVER" || true
   
   deploy:
     name: Deploy NextOps Frontend

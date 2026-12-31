@@ -1,0 +1,4 @@
+title = "NextOps Dashboard Secret Scanning Policy"
+
+[extend]
+useDefault = true
